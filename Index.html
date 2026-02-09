@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chef Ninja 1.0</title>
+    <style>
+        :root { 
+            --pink: #ff8fab; --wood: #f3d5b5; --brown: #5d4037; --green: #7fb069;
+        }
+        body { margin: 0; overflow: hidden; touch-action: none; font-family: 'Arial Rounded MT Bold', sans-serif; background: var(--brown); }
+        #game-container { position: relative; width: 100vw; height: 100vh; background: repeating-linear-gradient(90deg, var(--wood) 0px, var(--wood) 48px, #c7a085 50px); }
+        
+        #ui { position: absolute; top: 0; width: 100%; pointer-events: none; z-index: 50; padding: 15px; }
+        .stats { display: inline-block; background: white; border: 4px solid var(--pink); padding: 5px 15px; border-radius: 20px; color: var(--brown); font-weight: bold; margin-right: 10px; box-shadow: 0 4px rgba(0,0,0,0.1); }
+        
+        #bar-container { width: 200px; height: 15px; background: #eee; border: 3px solid var(--pink); border-radius: 20px; margin-top: 10px; overflow: hidden; }
+        #bar-fill { height: 100%; background: var(--pink); width: 100%; transition: width 0.1s linear; }
+
+        .overlay { position: absolute; inset: 0; z-index: 100; display: flex; justify-content: center; align-items: center; background: rgba(0,0,0,0.4); }
+        .panel { background: var(--wood); border: 6px solid var(--pink); padding: 40px; border-radius: 30px; text-align: center; box-shadow: 0 10px #c7a085; }
+        .btn { padding: 15px 45px; font-size: 1.8rem; border: none; border-radius: 50px; background: var(--pink); color: white; font-weight: bold; cursor: pointer; box-shadow: 0 6px #d86a8a; }
+
+        /* Estilo de Combo Llamativo */
+        .pop-text { 
+            position: absolute; font-weight: 900; pointer-events: none; 
+            animation: comboPop 0.7s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; 
+            text-shadow: 3px 3px 0px white, -1px -1px 0px white, 1px -1px 0px white, -1px 1px 0px white;
+            font-size: 2.2rem;
+        }
+        @keyframes comboPop { 
+            0% { transform: scale(0) rotate(-20deg); opacity: 0; } 
+            50% { transform: scale(1.5) rotate(10deg); opacity: 1; }
+            100% { transform: scale(1.2) translateY(-80px); opacity: 0; } 
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="screen-start" class="overlay">
+        <div class="panel">
+            <h1 style="color:var(--pink); margin:0; font-size: 3rem;">CHEF NINJA</h1>
+            <h2 style="color:var(--brown); margin:0">VERSIÓN 1.0 ✨</h2>
+            <p style="color:var(--brown)">¡Corta las frutas y no dejes que se caigan!</p>
+            <button class="btn" onclick="startGame()">¡EMPEZAR!</button>
+        </div>
+    </div>
+
+    <div id="screen-over" class="overlay" style="display:none">
+        <div class="panel">
+            <h1 style="color:#d86a8a">¡GAME OVER!</h1>
+            <p style="font-size: 1.5rem">SCORE: <span id="final-score">0</span></p>
+            <button class="btn" onclick="startGame()">REINTENTAR</button>
+        </div>
+    </div>
+
+    <div id="ui">
+        <div class="stats">⭐ <span id="score-val">0</span></div>
+        <div class="stats">NIVEL: <span id="lvl-val">1</span></div>
+        <div id="bar-container"><div id="bar-fill"></div></div>
+    </div>
+    <canvas id="canvas"></canvas>
+</div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+
+    let score = 0, energy = 100, level = 1, active = false, combo = 0;
+    let fruits = [], slices = [], trail = [];
+    let bgmTimer;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playSound(freq, dur, type='sine', vol=0.1) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + dur);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + dur);
+    }
+
+    // MÚSICA QUE ACELERA SEGÚN EL NIVEL
+    function playBGM() {
+        if(!active) return;
+        const notes = [261.63, 329.63, 392.00, 523.25];
+        playSound(notes[Math.floor(Math.random()*notes.length)], 0.4, 'triangle', 0.05);
+        
+        // El tiempo entre notas disminuye a medida que subes de nivel
+        let tempo = Math.max(250, 800 - (level * 80)); 
+        bgmTimer = setTimeout(playBGM, tempo);
+    }
+
+    class Fruit {
+        constructor() {
+            this.r = 35; this.x = Math.random()*(canvas.width-100)+50; this.y = canvas.height+50;
+            const hue = Math.random()*360;
+            this.color = `hsl(${hue}, 85%, 65%)`;
+            this.vx = (canvas.width/2 - this.x) * 0.018; this.vy = -(Math.random()*4+12);
+        }
+        update() { this.vy += 0.25; this.x += this.vx; this.y += this.vy; }
+        draw() {
+            ctx.save(); ctx.translate(this.x, this.y);
+            // Tallo Kawaii
+            ctx.fillStyle = "#7fb069"; ctx.fillRect(-2, -this.r-8, 4, 10);
+            ctx.beginPath(); ctx.ellipse(5, -this.r-6, 7, 3, Math.PI/4, 0, Math.PI*2); ctx.fill();
+            // Cuerpo
+            ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(0, 0, this.r, 0, Math.PI*2); ctx.fill();
+            // Ojos
+            ctx.fillStyle = "#5d4037";
+            ctx.beginPath(); ctx.arc(-10, -2, 4, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(10, -2, 4, 0, Math.PI*2); ctx.fill();
+            ctx.restore();
+        }
+    }
+
+    class Slice {
+        constructor(x, y, r, color, side) {
+            this.x = x; this.y = y; this.r = r; this.color = color;
+            this.side = side; this.vx = side==='left'?-7:7; this.vy = -5; this.rot = 0;
+        }
+        update() { this.vy += 0.4; this.x += this.vx; this.y += this.vy; this.rot += 0.15; }
+        draw() {
+            ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.rot);
+            ctx.fillStyle = this.color; ctx.beginPath();
+            ctx.arc(0,0,this.r, this.side==='left'?Math.PI/2:-Math.PI/2, this.side==='left'?-Math.PI/2:Math.PI/2);
+            ctx.fill(); ctx.restore();
+        }
+    }
+
+    function createPop(x, y, txt) {
+        const colors = ["#ff8fab", "#ffd166", "#06d6a0", "#118ab2"];
+        const el = document.createElement('div'); el.className = 'pop-text';
+        el.style.left = (x - 50) +'px'; el.style.top = (y - 50) +'px';
+        el.style.color = colors[Math.floor(Math.random()*colors.length)];
+        el.innerText = txt; document.body.appendChild(el);
+        setTimeout(() => el.remove(), 700);
+    }
+
+    function startGame() {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        clearTimeout(bgmTimer);
+        score = 0; energy = 100; level = 1; active = true; fruits = []; slices = []; combo = 0;
+        document.getElementById('score-val').innerText = "0";
+        document.getElementById('lvl-val').innerText = "1";
+        document.getElementById('screen-start').style.display = 'none';
+        document.getElementById('screen-over').style.display = 'none';
+        playBGM();
+        loop();
+    }
+
+    function loop() {
+        if (!active) return;
+        ctx.clearRect(0,0,canvas.width, canvas.height);
+
+        energy -= (0.13 + (level * 0.04)); 
+        document.getElementById('bar-fill').style.width = Math.max(0, energy) + "%";
+
+        if (energy <= 0) {
+            active = false; document.getElementById('screen-over').style.display='flex';
+            document.getElementById('final-score').innerText = score;
+            return;
+        }
+
+        if (Math.random() < 0.03 + (level*0.006)) fruits.push(new Fruit());
+
+        fruits.forEach((f, i) => {
+            f.update(); f.draw();
+            if (f.y > canvas.height + 100) { fruits.splice(i,1); combo = 0; }
+        });
+
+        slices.forEach((s, i) => {
+            s.update(); s.draw();
+            if (s.y > canvas.height + 100) slices.splice(i,1);
+        });
+
+        if (trail.length > 1) {
+            ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = 12; ctx.lineCap='round';
+            ctx.beginPath();
+            trail.forEach((p, i) => { if(i===0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); p.l--; });
+            ctx.stroke();
+            trail = trail.filter(p => p.l > 0);
+        }
+
+        requestAnimationFrame(loop);
+    }
+
+    const handle = (e) => {
+        if (!active) return;
+        const x = e.touches ? e.touches[0].clientX : e.clientX;
+        const y = e.touches ? e.touches[0].clientY : e.clientY;
+        trail.push({x, y, l: 8});
+
+        fruits.forEach((f, i) => {
+            if (Math.hypot(f.x - x, f.y - y) < f.r + 25) {
+                playSound(600 + (combo * 150), 0.1, 'sine', 0.2); // El sonido sube de tono con el combo
+                slices.push(new Slice(f.x, f.y, f.r, f.color, 'left'));
+                slices.push(new Slice(f.x, f.y, f.r, f.color, 'right'));
+                fruits.splice(i, 1);
+                score += 10; combo++;
+                energy = Math.min(100, energy + 8);
+                
+                if (score % 100 === 0) {
+                    level++; document.getElementById('lvl-val').innerText = level;
+                    createPop(canvas.width/2, canvas.height/2, "¡LEVEL UP!");
+                }
+
+                if(combo > 1) createPop(x, y, `COMBO x${combo} ✨`);
+                document.getElementById('score-val').innerText = score;
+            }
+        });
+    };
+
+    canvas.addEventListener('touchmove', (e) => { e.preventDefault(); handle(e); }, {passive: false});
+    canvas.addEventListener('mousemove', (e) => { if(e.buttons === 1) handle(e); });
+</script>
+</body>
+</html>
